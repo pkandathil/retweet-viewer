@@ -1,4 +1,5 @@
 import type { Ref } from "react";
+import { cn } from "@/lib/cn";
 
 export interface LoadingStatusProps {
   label: string;
@@ -8,13 +9,16 @@ export interface LoadingStatusProps {
 }
 
 /** Spinner plus a short uppercase label, announced politely to screen readers. */
-export function LoadingStatus({ label, ref, className = "" }: LoadingStatusProps) {
+export function LoadingStatus({ label, ref, className }: LoadingStatusProps) {
   return (
     <div
       ref={ref}
       role="status"
       aria-live="polite"
-      className={`flex min-h-13 items-center justify-center gap-3 text-sm font-medium tracking-label text-ink-muted uppercase ${className}`}
+      className={cn(
+        "flex min-h-13 items-center justify-center gap-3 text-sm font-medium tracking-label text-ink-muted uppercase",
+        className,
+      )}
     >
       <span
         aria-hidden="true"

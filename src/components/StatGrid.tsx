@@ -1,5 +1,6 @@
 import { formatCount } from "@/lib/format";
 import type { Profile } from "@/lib/types";
+import { cn } from "@/lib/cn";
 
 export interface StatGridProps {
   profile: Pick<Profile, "followers" | "following" | "tweets">;
@@ -8,7 +9,7 @@ export interface StatGridProps {
   className?: string;
 }
 
-export function StatGrid({ profile, tone = "muted", className = "" }: StatGridProps) {
+export function StatGrid({ profile, tone = "muted", className }: StatGridProps) {
   const stats = [
     { label: "Followers", value: profile.followers },
     { label: "Following", value: profile.following },
@@ -16,9 +17,11 @@ export function StatGrid({ profile, tone = "muted", className = "" }: StatGridPr
   ];
   return (
     <dl
-      className={`grid grid-cols-3 gap-1.5 rounded-2xl px-1.5 py-3 text-center sm:gap-2 sm:px-2 ${
-        tone === "muted" ? "bg-surface-muted" : "bg-surface"
-      } ${className}`}
+      className={cn(
+        "grid grid-cols-3 gap-1.5 rounded-2xl px-1.5 py-3 text-center sm:gap-2 sm:px-2",
+        tone === "muted" ? "bg-surface-muted" : "bg-surface",
+        className,
+      )}
     >
       {stats.map((s) => (
         <div key={s.label} className="flex flex-col-reverse">
