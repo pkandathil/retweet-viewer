@@ -7,9 +7,12 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "test": "vitest",
+    "test:run": "vitest run",
     "typecheck": "tsc --noEmit",
     "storybook": "storybook dev -p 6006",
-    "build-storybook": "storybook build"
+    "build-storybook": "storybook build",
+    "prepare": "husky"
   },
   "dependencies": {
     "clsx": "^2.1.1",
@@ -24,15 +27,23 @@
     "@storybook/nextjs-vite": "^11.1.0",
     "@tailwindcss/turbopack": "4.3.3",
     "@tailwindcss/vite": "^4.3.3",
-    "@types/node": "^20",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/jest-dom": "^8.0.0",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.15",
+    "@types/node": "^22.20.8",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "@vitejs/plugin-react": "^6.4.0",
     "eslint": "^10",
     "eslint-config-next": "16.5.3",
     "eslint-plugin-storybook": "^11.1.0",
+    "husky": "^9.1.7",
+    "jsdom": "^29.1.1",
     "storybook": "^11.1.0",
     "tailwindcss": "4.3.3",
     "typescript": "^5",
-    "vite": "^8.4.5"
+    "vite": "^8.4.5",
+    "vitest": "^5.1.2"
   }
 }

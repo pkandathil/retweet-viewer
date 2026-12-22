@@ -9,6 +9,7 @@ Paste a link to a post on X / Twitter and see every profile that reposted it, wi
 | `npm run dev` | App at http://localhost:3000 |
 | `npm run storybook` | Storybook at http://localhost:6006 |
 | `npm run build` / `npm run build-storybook` | Production builds |
+| `npm test` / `npm run test:run` | Vitest, watching / once |
 | `npm run lint` / `npm run typecheck` | ESLint (with Storybook rules) / TypeScript |
 
 ## Layout
@@ -39,6 +40,14 @@ Data comes from a **mock source** for now (`src/lib/source.ts`). Any post link r
 | `x.com/any/status/3` | Too many requests |
 
 To use real data, implement `RetweetersSource` and return it from `getSource()`. Avatars and media from `pbs.twimg.com` / `video.twimg.com` are already allowed in `next.config.ts`.
+
+## Tests
+
+Vitest with React Testing Library in jsdom. Tests sit next to the code they cover (`*.test.ts(x)`): the `lib` helpers, both API routes, the hooks, and every component, up to whole flows in `RetweetersApp.test.tsx`.
+
+jsdom lacks some browser APIs, so [src/test/setup.ts](src/test/setup.ts) supplies stand-ins for `<dialog>` open/close, video play/pause, `matchMedia` and `scrollTo`. [src/test/intersection-observer.ts](src/test/intersection-observer.ts) replaces `IntersectionObserver`: call `scrollIntoView(element)` to make an infinite-scroll sentinel load the next page.
+
+The setup targets Node 22 (jsdom 29). The newest jsdom needs Node 24.15+.
 
 ## Storybook
 
