@@ -1,26 +1,46 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
+/* Inline so the next/font variables resolve on the element using them. */
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --font-sans: var(--font-plex-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-plex-mono), ui-monospace, monospace;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+@theme {
+  --color-ink: #2b3640;
+  --color-ink-muted: #4a5663;
+  --color-canvas: #e1e5ee;
+  --color-surface: #ffffff;
+  --color-surface-muted: #f1f3f7;
+  --color-accent: #ffcd3c;
+  --color-danger-surface: #fde2d6;
+  --color-mint: #a8e6dc;
+  --color-link-hover: #00756d;
+  --color-track: #c9d3e3;
+  --color-scrim: rgb(20 26 32 / 0.6);
+  --color-scrim-strong: rgb(20 26 32 / 0.9);
+  --color-badge: rgb(43 54 64 / 0.82);
+
+  --tracking-label: 0.06em;
+}
+
+@layer base {
+  html {
+    background: var(--color-canvas);
+    color: var(--color-ink);
   }
-}
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  /* Keep the page from scrolling behind an open modal dialog. */
+  html:has(dialog[open]) {
+    overflow: hidden;
+  }
+
+  :focus-visible {
+    outline: 3px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+
+  a:hover {
+    color: var(--color-link-hover);
+  }
 }

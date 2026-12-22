@@ -1,36 +1,45 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Retweet Viewer
 
-## Getting Started
+Paste a link to a post on X / Twitter and see every profile that reposted it, with their stats and latest media.
 
-First, run the development server:
+## Scripts
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | App at http://localhost:3000 |
+| `npm run storybook` | Storybook at http://localhost:6006 |
+| `npm run build` / `npm run build-storybook` | Production builds |
+| `npm run lint` / `npm run typecheck` | ESLint (with Storybook rules) / TypeScript |
+
+## Layout
+
+```
+src/
+  app/
+    page.tsx                        the single page
+    api/retweeters/route.ts         GET ?url=&cursor=  → profiles, one page at a time
+    api/profiles/[handle]/media/    GET ?cursor=       → a profile's media
+  components/                       UI, each with a *.stories.tsx beside it
+    RetweetersApp.tsx               client container: search, results, dialogs
+  hooks/                            usePager (cursor pagination), useLoadMoreOnVisible
+  lib/
+    source.ts                       data source interface + mock implementation
+    client.ts                       what the UI calls: httpClient, createMockClient
+    mock/data.ts                    deterministic fake profiles and media
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Data
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Data comes from a **mock source** for now (`src/lib/source.ts`). Any post link returns 14–40 fake retweeters. These status ids show the error states:
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+| Post link | Result |
+| --- | --- |
+| `x.com/any/status/1` | No retweets yet |
+| `x.com/any/status/2` | Not enough retweets (needs 5) |
+| `x.com/any/status/3` | Too many requests |
 
-## Learn More
+To use real data, implement `RetweetersSource` and return it from `getSource()`. Avatars and media from `pbs.twimg.com` / `video.twimg.com` are already allowed in `next.config.ts`.
 
-To learn more about Next.js, take a look at the following resources:
+## Storybook
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Storybook uses `@storybook/nextjs-vite`, with Tailwind through `@tailwindcss/vite` (the app itself uses the Turbopack loader). Stories get data from `createMockClient`, so they need no server. `Pages/RetweetersApp` covers the whole page in each state, at desktop and phone widths; a few stories have `play` interaction tests.
