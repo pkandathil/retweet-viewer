@@ -275,6 +275,11 @@ export function decodeCursor(value: string | null): RetweetersCursor {
   return { upstream: null, offset: 0 };
 }
 
+/** SocialData's next cursor, or null on an empty page or a cursor that doesn't move, so paging always ends. */
+function nextRetweetersCursor(raw: SocialDataRetweetersResponse, upstream: string | null): string | null {
+  return raw.next_cursor && raw.users.length > 0 && raw.next_cursor !== upstream ? raw.next_cursor : null;
+}
+
 /**
  * Cuts one app page of `pageSize` profiles out of a SocialData page. The next
  * cursor stays on the same SocialData page until it runs out, then moves to
@@ -286,14 +291,7 @@ export function toRetweetersPage(
   pageSize = PROFILE_PAGE_SIZE,
 ): RetweetersPage {
   const users = raw.users;
-  // Stop on an empty page or a cursor that doesn't move, so paging always ends.
-  const upstreamNext = raw.next_cursor && users.length > 0 && raw.next_cursor !== at.upstream ? raw.next_cursor : null;
-
-  if (at.upstream === null && at.offset === 0) {
-    if (users.length === 0) throw new LookupError("no_retweets");
-    if (upstreamNext === null && users.length < MIN_RETWEETERS) throw new LookupError("not_enough_retweets");
-  }
-
+  const upstreamNext = nextRetweetersCursor(raw, at.upstream);
   const end = at.offset + pageSize;
   const profiles = users.slice(at.offset, end).map(toProfile);
   const next: RetweetersCursor | null =
@@ -361,26 +359,53 @@ export function createSocialDataSource(apiKey: string, caches: SocialDataCaches 
     }
   }
 
+  /** One SocialData retweeters page, cached by post and cursor. A post with no retweets is cached too. */
+  async function retweetersPage(statusId: string, upstream: string | null): Promise<SocialDataRetweetersResponse> {
+    const key = `${statusId}:${upstream ?? ""}`;
+    let missed = false;
+    const raw = await retweetersCache.getOrLoad(key, () => {
+      missed = true;
+      return fetchRetweetedBy(apiKey, statusId, upstream);
+    });
+    log.debug({ key: short(key, 40), entries: retweetersCache.size }, missed ? "cache miss" : "cache hit");
+    return raw;
+  }
+
   return {
     async getRetweeters(post, cursor) {
-      const at = decodeCursor(cursor);
-      // Cache the raw API response per SocialData page: later slices of it are
-      // free, and a post with no retweets is cached too.
-      const key = `${post.statusId}:${at.upstream ?? ""}`;
-      let missed = false;
-      const raw = await retweetersCache.getOrLoad(key, () => {
-        missed = true;
-        return fetchRetweetedBy(apiKey, post.statusId, at.upstream);
-      });
-      log.debug({ key: short(key, 40), entries: retweetersCache.size }, missed ? "cache miss" : "cache hit");
+      let at = decodeCursor(cursor);
+      let raw: SocialDataRetweetersResponse;
+      // Users from earlier SocialData pages that go at the top of this app page.
+      const lead: SocialDataUser[] = [];
 
-      const page = toRetweetersPage(raw, at);
+      if (at.upstream === null && at.offset === 0) {
+        // A first load shows at least MIN_RETWEETERS profiles, or none. SocialData
+        // can send a short page with a cursor to more, so read on until there are
+        // enough. Each page read on has at least one user, so this ends within
+        // MIN_RETWEETERS reads.
+        raw = await retweetersPage(post.statusId, null);
+        let next = nextRetweetersCursor(raw, null);
+        while (lead.length + raw.users.length < MIN_RETWEETERS && next !== null) {
+          lead.push(...raw.users);
+          at = { upstream: next, offset: 0 };
+          raw = await retweetersPage(post.statusId, next);
+          next = nextRetweetersCursor(raw, at.upstream);
+        }
+        const total = lead.length + raw.users.length;
+        if (total === 0) throw new LookupError("no_retweets");
+        if (total < MIN_RETWEETERS) throw new LookupError("not_enough_retweets");
+      } else {
+        raw = await retweetersPage(post.statusId, at.upstream);
+      }
+
+      const rest = toRetweetersPage(raw, at, PROFILE_PAGE_SIZE - lead.length);
+      const page: RetweetersPage = { profiles: [...lead.map(toProfile), ...rest.profiles], nextCursor: rest.nextCursor };
       log.debug(
         {
           from: at.offset,
           sent: page.profiles.length,
           of: raw.users.length,
-          next: page.nextCursor === null ? "end" : at.offset + page.profiles.length < raw.users.length ? "same page" : "next page",
+          next: page.nextCursor === null ? "end" : at.offset + rest.profiles.length < raw.users.length ? "same page" : "next page",
         },
         "slice",
       );
