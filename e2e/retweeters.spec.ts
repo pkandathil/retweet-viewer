@@ -141,7 +141,9 @@ test.describe("profile media", () => {
     const dialog = await openProfile(page, profile);
     await expect(dialog.getByText(`${total} posts with images or video, newest first`)).toBeVisible();
     const tiles = dialog.getByRole("listitem");
-    await expect(tiles).toHaveCount(9);
+    // On a short screen the next page can load straight away, so only wait for the first one.
+    expect(total).toBeGreaterThan(9);
+    await expect(tiles.nth(8)).toBeVisible();
 
     await expect(async () => {
       await dialog.getByText("Loading more posts…").scrollIntoViewIfNeeded();

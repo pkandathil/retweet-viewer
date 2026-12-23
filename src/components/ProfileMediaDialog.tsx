@@ -19,6 +19,8 @@ export interface ProfileMediaDialogProps {
   onOpenMedia: (item: MediaItem) => void;
 }
 
+const mediaKey = (item: MediaItem) => item.id;
+
 export function ProfileMediaDialog({ profile, client, onClose, onOpenMedia }: ProfileMediaDialogProps) {
   return (
     <Dialog
@@ -33,7 +35,7 @@ export function ProfileMediaDialog({ profile, client, onClose, onOpenMedia }: Pr
 }
 
 function ProfileMediaPanel({ profile, client, onClose, onOpenMedia }: Omit<ProfileMediaDialogProps, "profile"> & { profile: Profile }) {
-  const media = usePager<MediaItem>();
+  const media = usePager<MediaItem>(mediaKey);
   const { start, loadMore } = media;
 
   useEffect(() => {

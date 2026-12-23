@@ -22,11 +22,26 @@ export interface PagerState<T> {
 
 const INITIAL: PagerState<never> = { items: [], nextCursor: null, total: null, status: "idle", error: null };
 
+/** `items` without any whose key is in `seen` or repeats an earlier one. */
+function withoutRepeats<T>(items: T[], getKey: (item: T) => string, seen: T[]): T[] {
+  const keys = new Set(seen.map(getKey));
+  return items.filter((item) => {
+    const key = getKey(item);
+    if (keys.has(key)) return false;
+    keys.add(key);
+    return true;
+  });
+}
+
 /**
  * Cursor pagination. `start` begins a new list (cancelling any request in
  * flight); `loadMore` appends the next page and ignores calls while loading.
+ * With `getKey`, an item whose key is already in the list is dropped, since
+ * upstream pages can overlap.
  */
-export function usePager<T>() {
+export function usePager<T>(getKey?: (item: T) => string) {
+  const getKeyRef = useRef(getKey);
+  getKeyRef.current = getKey;
   const [state, setState] = useState<PagerState<T>>(INITIAL);
   const fetcherRef = useRef<PageFetcher<T> | null>(null);
   const controllerRef = useRef<AbortController | null>(null);
@@ -46,13 +61,17 @@ export function usePager<T>() {
       const page = await fetcher(cursor, controller.signal);
       if (controller.signal.aborted) return;
       cursorRef.current = page.nextCursor;
-      setState((s) => ({
-        items: append ? [...s.items, ...page.items] : page.items,
-        nextCursor: page.nextCursor,
-        total: page.total ?? s.total,
-        status: "ready",
-        error: null,
-      }));
+      setState((s) => {
+        const key = getKeyRef.current;
+        const fresh = key ? withoutRepeats(page.items, key, append ? s.items : []) : page.items;
+        return {
+          items: append ? [...s.items, ...fresh] : fresh,
+          nextCursor: page.nextCursor,
+          total: page.total ?? s.total,
+          status: "ready",
+          error: null,
+        };
+      });
     } catch (err) {
       if (controller.signal.aborted) return;
       setState((s) => ({ ...s, status: "error", error: err instanceof LookupError ? err.code : "unknown" }));

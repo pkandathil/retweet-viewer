@@ -244,7 +244,13 @@ function nextSearchCursor(raw: SocialDataSearchResponse, cursor: string | null):
 }
 
 export function toMediaPage(raw: SocialDataSearchResponse, cursor: string | null): MediaPage {
-  const items = raw.tweets.map(toMediaItem).filter((m): m is MediaItem => m !== null);
+  // The same media can be attached to more than one post: keep the first.
+  const seen = new Set<string>();
+  const items = raw.tweets.map(toMediaItem).filter((m): m is MediaItem => {
+    if (m === null || seen.has(m.id)) return false;
+    seen.add(m.id);
+    return true;
+  });
   // Search gives no count of an account's media posts, so there's no total.
   return { items, nextCursor: nextSearchCursor(raw, cursor) };
 }

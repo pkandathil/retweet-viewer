@@ -24,12 +24,14 @@ export interface RetweetersAppProps {
   initialUrl?: string;
 }
 
+const profileKey = (profile: Profile) => profile.id;
+
 export function RetweetersApp({ client = httpClient, initialUrl = "" }: RetweetersAppProps) {
   const [url, setUrl] = useState(initialUrl);
   const [invalidUrl, setInvalidUrl] = useState(false);
   const [activeProfile, setActiveProfile] = useState<Profile | null>(null);
   const [viewerItem, setViewerItem] = useState<MediaItem | null>(null);
-  const profiles = usePager<Profile>();
+  const profiles = usePager<Profile>(profileKey);
   const { start, reset, loadMore } = profiles;
 
   const search = useCallback(
