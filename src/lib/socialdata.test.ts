@@ -230,6 +230,45 @@ describe("createSocialDataSource", () => {
     );
   });
 
+  it("throws not_enough_retweets when a short first page's cursor leads to nothing", async () => {
+    const fetchMock = stubFetch([200, { users: [user(1)], next_cursor: "c2" }], [200, { users: [], next_cursor: "c3" }]);
+    await expect(createSocialDataSource("k").getRetweeters(post, null)).rejects.toEqual(
+      new LookupError("not_enough_retweets"),
+    );
+    expect(callsTo(fetchMock, "retweeted_by")).toHaveLength(2);
+  });
+
+  it("throws not_enough_retweets when SocialData repeats a short page's cursor", async () => {
+    stubFetch([200, { users: [user(1)], next_cursor: "c2" }], [200, { users: [user(2)], next_cursor: "c2" }]);
+    await expect(createSocialDataSource("k").getRetweeters(post, null)).rejects.toEqual(
+      new LookupError("not_enough_retweets"),
+    );
+  });
+
+  it("reads on past short pages until the first load has 5, then pages on from there", async () => {
+    const fetchMock = stubFetch(
+      [200, { users: [user(0)], next_cursor: "c2" }],
+      [200, { users: [user(1), user(2)], next_cursor: "c3" }],
+      [200, { users: users(20).slice(3), next_cursor: null }],
+    );
+    const source = createSocialDataSource("k");
+    const first = await source.getRetweeters(post, null);
+
+    expect(first.profiles.map((p) => p.handle)).toEqual(users(PROFILE_PAGE_SIZE).map((u) => u.screen_name));
+    expect(decodeCursor(first.nextCursor)).toEqual({ upstream: "c3", offset: PROFILE_PAGE_SIZE - 3 });
+    expect(callsTo(fetchMock, "retweeted_by")).toHaveLength(3);
+
+    const pages = await readAll(source);
+    expect(pages.flat()).toEqual(users(20).map((u) => u.screen_name));
+    // The first load's pages are cached, so reading again costs nothing.
+    expect(callsTo(fetchMock, "retweeted_by")).toHaveLength(3);
+  });
+
+  it("allows fewer than 5 on a page that has a cursor", async () => {
+    stubFetch([200, { users: users(9), next_cursor: "c2" }], [200, { users: [user(10)], next_cursor: null }]);
+    expect((await readAll(createSocialDataSource("k"))).map((p) => p.length)).toEqual([9, 1]);
+  });
+
   it("serves a repeated lookup from the cache", async () => {
     const fetchMock = stubFetch([200, { users: users(20), next_cursor: "c2" }]);
     const source = createSocialDataSource("k");
