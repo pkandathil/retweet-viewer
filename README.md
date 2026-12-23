@@ -10,6 +10,7 @@ Paste a link to a post on X / Twitter and see every profile that reposted it, wi
 | `npm run storybook` | Storybook at http://localhost:6006 |
 | `npm run build` / `npm run build-storybook` | Production builds |
 | `npm test` / `npm run test:run` | Vitest, watching / once |
+| `npm run test:e2e` | Playwright end-to-end tests (starts its own server) |
 | `npm run lint` / `npm run typecheck` | ESLint (with Storybook rules) / TypeScript |
 
 ## Layout
@@ -90,7 +91,7 @@ log.error({ err }, "lookup failed"); // an Error under `err` gets its type, mess
 
 ## Tests
 
-The Husky pre-commit hook runs the whole suite (`npm run test:run`); a failing test blocks the commit. Tests never call SocialData: `vitest.config.mts` blanks the key and the API tests stub `fetch`.
+The Husky pre-commit hook runs the unit tests (`npm run test:run`) and then the end-to-end tests (`npm run test:e2e`); a failing test blocks the commit. Tests never call SocialData: `vitest.config.mts` blanks the key and the API tests stub `fetch`.
 
 
 Vitest with React Testing Library in jsdom. Tests sit next to the code they cover (`*.test.ts(x)`): the `lib` helpers, both API routes (including `/api/retweeters` against a stubbed SocialData: validation, error mapping, caching), the hooks, and every component, up to whole flows in `RetweetersApp.test.tsx`.
@@ -98,6 +99,15 @@ Vitest with React Testing Library in jsdom. Tests sit next to the code they cove
 jsdom lacks some browser APIs, so [src/test/setup.ts](src/test/setup.ts) supplies stand-ins for `<dialog>` open/close, video play/pause, `matchMedia` and `scrollTo`. [src/test/intersection-observer.ts](src/test/intersection-observer.ts) replaces `IntersectionObserver`: call `scrollIntoView(element)` to make an infinite-scroll sentinel load the next page.
 
 The setup targets Node 22 (jsdom 29). The newest jsdom needs Node 24.15+.
+
+### End-to-end (Playwright)
+
+[e2e/retweeters.spec.ts](e2e/retweeters.spec.ts) drives the real app in Chromium, at desktop and phone sizes: invalid links, each error state, results and infinite scroll, a retweeter's media and its paging, the image and video viewers, and "Find retweeters of this post" from each.
+
+- **Setup**, once per machine: `npx playwright install chromium`.
+- **Server.** [playwright.config.ts](playwright.config.ts) starts `next dev` on port 3100 with `SOCIALDATA_API_KEY` blanked, so it uses the mock source and never the paid API. It builds into `.next-e2e` (`NEXT_DIST_DIR`), because Next won't run two dev servers on one build folder: this lets the tests run while `npm run dev` is open.
+- **Expectations** come from the same mock code ([e2e/helpers.ts](e2e/helpers.ts)), so changing the mock data doesn't break the tests.
+- On a failure, `npx playwright show-trace test-results/<test>/trace.zip` replays it.
 
 ## Storybook
 
