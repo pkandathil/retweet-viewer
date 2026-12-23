@@ -37,6 +37,19 @@ export function VideoPlayer({ item, autoPlay = false }: VideoPlayerProps) {
     });
   }, [autoPlay]);
 
+  // Taking a <video> out of the page pauses it, but the browser may keep
+  // downloading it until it is garbage-collected. Dropping its source and
+  // reloading aborts the download as soon as the player goes away.
+  useEffect(() => {
+    const video = videoRef.current;
+    return () => {
+      if (!video) return;
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+    };
+  }, []);
+
   function toggleMute() {
     const video = videoRef.current;
     if (!video) return;

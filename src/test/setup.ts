@@ -55,3 +55,5 @@ HTMLMediaElement.prototype.pause = function () {
   paused.set(this, true);
   this.dispatchEvent(new Event("pause"));
 };
+// jsdom doesn't implement load(); a no-op stands in for it.
+HTMLMediaElement.prototype.load = function () {};
