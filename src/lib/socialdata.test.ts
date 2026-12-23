@@ -7,6 +7,7 @@ import {
   fetchMediaPosts,
   fetchRetweetedBy,
   toMediaItem,
+  toMediaPage,
   toProfile,
   type SocialDataMedia,
   type SocialDataSearchResponse,
@@ -453,6 +454,13 @@ describe("toMediaItem", () => {
     ["a video with no MP4", tweet(10, [photo(10, { type: "video", video_info: { variants: [] } })])],
   ])("skips %s", (_, t) => {
     expect(toMediaItem(t)).toBeNull();
+  });
+});
+
+describe("toMediaPage", () => {
+  it("keeps one tile for media attached to more than one post", () => {
+    const page = toMediaPage({ tweets: [tweet(1), tweet(2, [photo(1)]), tweet(3)], next_cursor: null }, null);
+    expect(page.items.map((m) => m.id)).toEqual(["201", "203"]);
   });
 });
 

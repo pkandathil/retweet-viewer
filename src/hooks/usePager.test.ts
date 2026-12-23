@@ -140,4 +140,15 @@ describe("usePager", () => {
     unmount();
     expect(signal?.aborted).toBe(true);
   });
+
+  it("with a key, drops items already in the list or repeated in a page", async () => {
+    const fetcher = async (cursor: string | null): Promise<Page<number>> =>
+      cursor === null ? { items: [1, 2, 2], nextCursor: "2" } : { items: [2, 3, 3], nextCursor: null };
+    const { result } = renderHook(() => usePager<number>(String));
+
+    act(() => result.current.start(fetcher));
+    await waitFor(() => expect(result.current.items).toEqual([1, 2]));
+    act(() => result.current.loadMore());
+    await waitFor(() => expect(result.current.items).toEqual([1, 2, 3]));
+  });
 });
