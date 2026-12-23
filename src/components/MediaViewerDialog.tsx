@@ -1,9 +1,11 @@
 "use client";
 
 import Image from "next/image";
+import { useState } from "react";
 import type { MediaItem } from "@/lib/types";
 import { Dialog } from "./Dialog";
 import { ArrowRightIcon, CloseIcon } from "./icons";
+import { LoadingStatus } from "./LoadingStatus";
 import { VideoPlayer } from "./VideoPlayer";
 
 export interface MediaViewerDialogProps {
@@ -15,7 +17,6 @@ export interface MediaViewerDialogProps {
 
 export function MediaViewerDialog({ item, onClose, onFindRetweeters }: MediaViewerDialogProps) {
   const label = item?.kind === "video" ? "Video" : "Image";
-  const src = item?.fullUrl ?? item?.thumbnailUrl;
 
   return (
     <Dialog
@@ -41,9 +42,9 @@ export function MediaViewerDialog({ item, onClose, onFindRetweeters }: MediaView
             style={{ aspectRatio: `${item.width} / ${item.height}`, backgroundColor: item.placeholderColor }}
           >
             {item.kind === "video" ? (
-              <VideoPlayer key={item.id} item={item} />
+              <VideoPlayer key={item.id} item={item} autoPlay />
             ) : (
-              src && <Image src={src} alt="" fill sizes="(min-width: 800px) 760px, 100vw" className="object-contain" />
+              <FullImage key={item.id} item={item} />
             )}
           </div>
 
@@ -58,5 +59,31 @@ export function MediaViewerDialog({ item, onClose, onFindRetweeters }: MediaView
         </>
       )}
     </Dialog>
+  );
+}
+
+/**
+ * The image at full resolution: X's `large` size (up to 2048px), served as-is.
+ * The image optimizer would shrink and re-encode it. A spinner shows until it
+ * arrives.
+ */
+function FullImage({ item }: { item: MediaItem }) {
+  const [loaded, setLoaded] = useState(false);
+  const src = item.fullUrl ?? item.thumbnailUrl;
+  if (!src) return null;
+  return (
+    <>
+      {!loaded && <LoadingStatus label="Loading image…" className="absolute inset-0" />}
+      <Image
+        src={src}
+        alt=""
+        fill
+        unoptimized
+        preload
+        onLoad={() => setLoaded(true)}
+        onError={() => setLoaded(true)}
+        className="object-contain"
+      />
+    </>
   );
 }

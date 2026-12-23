@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { MediaItem } from "@/lib/types";
@@ -33,10 +33,21 @@ describe("MediaViewerDialog", () => {
     expect(frame).toHaveStyle({ aspectRatio: "1200 / 900" });
   });
 
-  it("shows the player for a video", () => {
-    renderViewer({ ...image, kind: "video", durationSeconds: 14 });
+  it("loads the full-size image as-is, not through the image optimizer", async () => {
+    const fullUrl = "https://pbs.twimg.com/media/abc?format=jpg&name=large";
+    renderViewer({ ...image, thumbnailUrl: "https://pbs.twimg.com/media/abc?format=jpg&name=360x360", fullUrl });
+    const img = screen.getByRole("dialog").querySelector("img")!;
+    expect(img).toHaveAttribute("src", fullUrl);
+    expect(screen.getByRole("status")).toHaveTextContent(/loading image/i);
+    fireEvent.load(img);
+    await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
+  });
+
+  it("shows the player for a video and starts playing it", async () => {
+    renderViewer({ ...image, kind: "video", videoUrl: "https://video.twimg.com/v.mp4", durationSeconds: 14 });
     expect(screen.getByRole("dialog", { name: "Video" })).toBeInTheDocument();
     expect(screen.getByRole("slider", { name: "Seek" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Pause video" })).toBeInTheDocument();
   });
 
   it("closes from the close button", async () => {

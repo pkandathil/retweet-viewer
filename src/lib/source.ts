@@ -8,7 +8,8 @@ import type { PostRef } from "./post-url";
 import { LookupError, MIN_RETWEETERS, type MediaPage, type RetweetersPage } from "./types";
 
 export const PROFILE_PAGE_SIZE = 9;
-export const MEDIA_PAGE_SIZE = 24;
+/** Media posts per card, and per page of the profile dialog. */
+export const MEDIA_PAGE_SIZE = 9;
 
 export interface RetweetersSource {
   /** Throws LookupError for the cases the UI explains to people. */

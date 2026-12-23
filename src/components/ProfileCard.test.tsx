@@ -52,4 +52,12 @@ describe("ProfileCard", () => {
     await userEvent.click(screen.getByRole("button", { name: "View more from @ada" }));
     expect(onViewMore).toHaveBeenCalledWith(profile);
   });
+
+  it("can't view more when there is no media", async () => {
+    const { onViewMore } = renderCard({ profile: { ...profile, recentMedia: [] } });
+    const button = screen.getByRole("button", { name: "View more from @ada" });
+    expect(button).toBeDisabled();
+    await userEvent.click(button);
+    expect(onViewMore).not.toHaveBeenCalled();
+  });
 });

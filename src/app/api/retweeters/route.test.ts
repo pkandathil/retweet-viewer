@@ -74,13 +74,32 @@ describe("GET /api/retweeters with SocialData", () => {
     }));
   }
 
+  /** Retweeters responses, in order. Media searches answer with `searchBody`. */
+  let queue: Array<[number, unknown]>;
+  let searchBody: unknown;
+
   function respond(status: number, body: unknown) {
-    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(body), { status }));
+    queue.push([status, body]);
+  }
+
+  function retweeterCalls(): string[] {
+    return fetchMock.mock.calls.map(([u]) => String(u)).filter((u) => u.includes("/retweeted_by"));
+  }
+
+  function searchCalls(): string[] {
+    return fetchMock.mock.calls.map(([u]) => String(u)).filter((u) => u.includes("/twitter/search"));
   }
 
   beforeEach(() => {
     vi.stubEnv("SOCIALDATA_API_KEY", "test-key");
-    fetchMock = vi.fn();
+    queue = [];
+    searchBody = { tweets: [], next_cursor: null };
+    fetchMock = vi.fn(async (input: URL | string) => {
+      const [status, body] = String(input).includes("/twitter/search")
+        ? [200, searchBody]
+        : (queue.shift() ?? [500, { message: "no more stubbed responses" }]);
+      return new Response(JSON.stringify(body), { status });
+    });
     vi.stubGlobal("fetch", fetchMock);
   });
 
@@ -115,8 +134,8 @@ describe("GET /api/retweeters with SocialData", () => {
     } while (cursor && sizes.length < 10);
 
     expect(sizes).toEqual([9, 9, 2, 3]);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(String(fetchMock.mock.calls[1][0])).toContain("cursor=next-1");
+    expect(retweeterCalls()).toHaveLength(2);
+    expect(retweeterCalls()[1]).toContain("cursor=next-1");
   });
 
   it.each(["", "url=not-a-link", `url=${encodeURIComponent("https://example.com/jack/status/1")}`])(
@@ -160,7 +179,9 @@ describe("GET /api/retweeters with SocialData", () => {
     const second = await GET(request(urlParam("twitter.com/jack/status/1870000000000000000?s=20")));
 
     expect(await second.json()).toEqual(await first.json());
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(retweeterCalls()).toHaveLength(1);
+    // The second lookup's card media came from the cache too.
+    expect(searchCalls()).toHaveLength(9);
   });
 
   it("caches a no-retweets answer", async () => {
@@ -181,14 +202,19 @@ describe("GET /api/retweeters with SocialData", () => {
       const requestId = res.headers.get("x-request-id");
 
       expect(requestId).toMatch(/^[0-9a-f-]{36}$/);
-      expect(logs.lines.map((l) => `${l.scope} ${l.msg}`)).toEqual([
+      // The per-profile media searches run in parallel, so check them apart.
+      const isMedia = (l: Record<string, unknown>) =>
+        l.path === "/twitter/search" || "handle" in l || String(l.msg).startsWith("media");
+      expect(logs.lines.filter((l) => !isMedia(l)).map((l) => `${l.scope} ${l.msg}`)).toEqual([
         "source using SocialData",
         "socialdata request",
         "socialdata response",
         "socialdata cache miss",
         "socialdata slice",
+        "socialdata card media",
         "api/retweeters ok",
       ]);
+      expect(logs.lines.filter((l) => l.msg === "media cache miss")).toHaveLength(9);
       expect(logs.lines.map((l) => l.requestId)).toEqual(logs.lines.map(() => requestId));
       expect(logs.lines.find((l) => l.msg === "response")).toMatchObject({ status: 200, users: 20, next_cursor: "next-1" });
       expect(logs.lines.find((l) => l.msg === "slice")).toMatchObject({ from: 0, sent: 9, of: 20, next: "same page" });
@@ -197,6 +223,51 @@ describe("GET /api/retweeters with SocialData", () => {
     } finally {
       logs.restore();
     }
+  });
+
+  it("adds each profile's latest media posts to its card", async () => {
+    respond(200, { users: users(9), next_cursor: null });
+    searchBody = {
+      tweets: [
+        { id_str: "50", user: { screen_name: "user1" }, entities: { media: null } },
+        {
+          id_str: "51",
+          user: { screen_name: "user1" },
+          entities: {
+            media: [
+              {
+                id_str: "61",
+                type: "photo",
+                media_url_https: "https://pbs.twimg.com/media/A.jpg",
+                original_info: { width: 1920, height: 1280 },
+              },
+            ],
+          },
+        },
+      ],
+      next_cursor: null,
+    };
+    const GET = await loadRoute();
+    const body = await (await GET(request(urlParam(post)))).json();
+
+    expect(searchCalls()).toHaveLength(9);
+    expect(body.profiles[0].recentMedia).toEqual([
+      expect.objectContaining({
+        id: "61",
+        kind: "image",
+        thumbnailUrl: "https://pbs.twimg.com/media/A?format=jpg&name=360x360",
+        fullUrl: "https://pbs.twimg.com/media/A?format=jpg&name=large",
+      }),
+    ]);
+  });
+
+  it("still answers when a media search fails", async () => {
+    respond(200, { users: users(9), next_cursor: null });
+    searchBody = { message: "not a search response" };
+    const GET = await loadRoute();
+    const res = await GET(request(urlParam(post)));
+    expect(res.status).toBe(200);
+    expect((await res.json()).profiles.every((p: { recentMedia: unknown[] }) => p.recentMedia.length === 0)).toBe(true);
   });
 
   it("keeps a safe x-request-id from the caller", async () => {
@@ -238,6 +309,6 @@ describe("GET /api/retweeters with SocialData", () => {
     const GET = await loadRoute();
     expect((await GET(request(urlParam(post)))).status).toBe(429);
     expect((await GET(request(urlParam(post)))).status).toBe(200);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(retweeterCalls()).toHaveLength(2);
   });
 });

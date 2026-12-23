@@ -43,8 +43,8 @@ export interface RetweetersPage {
 
 export interface MediaPage {
   items: MediaItem[];
-  /** Total number of media posts this profile has. */
-  total: number;
+  /** Total number of media posts this profile has, when the source knows it. */
+  total?: number;
   nextCursor: string | null;
 }
 

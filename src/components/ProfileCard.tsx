@@ -45,8 +45,10 @@ export function ProfileCard({ profile, onOpenMedia, onViewMore }: ProfileCardPro
       <button
         type="button"
         onClick={() => onViewMore(profile)}
+        // Nothing more to show for a profile with no images or videos.
+        disabled={media.length === 0}
         aria-label={`View more from @${profile.handle}`}
-        className="min-h-11 cursor-pointer rounded-full border-2 border-ink bg-transparent text-sm font-bold tracking-label uppercase transition-colors hover:bg-ink hover:text-white"
+        className="min-h-11 cursor-pointer rounded-full border-2 border-ink bg-transparent text-sm font-bold tracking-label uppercase transition-colors enabled:hover:bg-ink enabled:hover:text-white disabled:cursor-not-allowed disabled:border-track disabled:text-ink-muted"
       >
         View more
       </button>

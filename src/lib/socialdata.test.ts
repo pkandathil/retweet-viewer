@@ -1,6 +1,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createSocialDataSource, decodeCursor, encodeCursor, fetchRetweetedBy, toProfile, type SocialDataUser } from "./socialdata";
-import { PROFILE_PAGE_SIZE } from "./source";
+import {
+  CARD_MEDIA_COUNT,
+  createSocialDataSource,
+  decodeCursor,
+  encodeCursor,
+  fetchMediaPosts,
+  fetchRetweetedBy,
+  toMediaItem,
+  toProfile,
+  type SocialDataMedia,
+  type SocialDataSearchResponse,
+  type SocialDataTweet,
+  type SocialDataUser,
+} from "./socialdata";
+import { MEDIA_PAGE_SIZE, PROFILE_PAGE_SIZE } from "./source";
 import { LookupError } from "./types";
 
 const post = { handle: "jack", statusId: "1870000000000000000" };
@@ -22,13 +35,51 @@ function users(count: number) {
   return Array.from({ length: count }, (_, i) => user(i));
 }
 
-function stubFetch(...responses: Array<[number, unknown]>) {
-  const fetchMock = vi.fn();
-  for (const [status, body] of responses) {
-    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(body), { status }));
-  }
+function photo(n: number, extra: Partial<SocialDataMedia> = {}): SocialDataMedia {
+  return {
+    id_str: `20${n}`,
+    type: "photo",
+    media_url_https: `https://pbs.twimg.com/media/P${n}.jpg`,
+    original_info: { width: 1200, height: 800 },
+    ...extra,
+  };
+}
+
+function tweet(n: number, media: SocialDataMedia[] | null = [photo(n)], handle = "user0"): SocialDataTweet {
+  return { id_str: `30${n}`, user: { screen_name: handle }, entities: { media } };
+}
+
+function tweets(count: number, handle = "user0", from = 0) {
+  return Array.from({ length: count }, (_, i) => tweet(from + i, undefined, handle));
+}
+
+const NO_MEDIA: SocialDataSearchResponse = { tweets: [], next_cursor: null };
+
+/**
+ * Stubs fetch. Retweeters calls (and any non-search call) get `responses` in
+ * order; media searches get `search(handle, cursor)`, which defaults to none.
+ */
+function stubFetch(
+  ...args: Array<[number, unknown]> | [...Array<[number, unknown]>, (handle: string, cursor: string | null) => [number, unknown]]
+) {
+  const last = args.at(-1);
+  const search = typeof last === "function" ? last : () => [200, NO_MEDIA] as [number, unknown];
+  const responses = (typeof last === "function" ? args.slice(0, -1) : args) as Array<[number, unknown]>;
+  const fetchMock = vi.fn<(input: URL | string, init?: { headers: Record<string, string> }) => Promise<Response>>(async (input) => {
+    const url = new URL(String(input));
+    const [status, body] =
+      url.pathname === "/twitter/search"
+        ? search(url.searchParams.get("query")!.match(/from:(\w+)/)![1], url.searchParams.get("cursor"))
+        : (responses.shift() ?? [500, { message: "no more stubbed responses" }]);
+    return new Response(JSON.stringify(body), { status });
+  });
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
+}
+
+/** The URLs fetched whose path contains `part`. */
+function callsTo(fetchMock: ReturnType<typeof stubFetch>, part: string): string[] {
+  return fetchMock.mock.calls.map(([u]) => String(u)).filter((u) => new URL(u).pathname.includes(part));
 }
 
 afterEach(() => {
@@ -42,7 +93,7 @@ describe("fetchRetweetedBy", () => {
 
     const [url, init] = fetchMock.mock.calls[0];
     expect(String(url)).toBe("https://api.socialdata.tools/twitter/tweets/123/retweeted_by?cursor=abc");
-    expect(init.headers.Authorization).toBe("Bearer secret");
+    expect(init?.headers.Authorization).toBe("Bearer secret");
   });
 
   it("leaves out an empty cursor", async () => {
@@ -143,9 +194,10 @@ describe("createSocialDataSource", () => {
 
     expect(pages.map((p) => p.length)).toEqual([9, 9, 2, 5]);
     expect(pages.flat()).toEqual(users(25).map((u) => u.screen_name));
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(String(fetchMock.mock.calls[0][0])).not.toContain("cursor");
-    expect(String(fetchMock.mock.calls[1][0])).toContain("cursor=c2");
+    const calls = callsTo(fetchMock, "retweeted_by");
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).not.toContain("cursor");
+    expect(calls[1]).toContain("cursor=c2");
   });
 
   it("moves to the next SocialData page when a page ends exactly on a slice", async () => {
@@ -183,7 +235,7 @@ describe("createSocialDataSource", () => {
     const source = createSocialDataSource("k");
     const first = await source.getRetweeters(post, null);
     expect(await source.getRetweeters(post, null)).toEqual(first);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(callsTo(fetchMock, "retweeted_by")).toHaveLength(1);
   });
 
   it("caches a post with no retweets", async () => {
@@ -191,7 +243,7 @@ describe("createSocialDataSource", () => {
     const source = createSocialDataSource("k");
     await expect(source.getRetweeters(post, null)).rejects.toEqual(new LookupError("no_retweets"));
     await expect(source.getRetweeters(post, null)).rejects.toEqual(new LookupError("no_retweets"));
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(callsTo(fetchMock, "retweeted_by")).toHaveLength(1);
   });
 
   it("doesn't cache a failed call", async () => {
@@ -199,6 +251,200 @@ describe("createSocialDataSource", () => {
     const source = createSocialDataSource("k");
     await expect(source.getRetweeters(post, null)).rejects.toEqual(new LookupError("rate_limited"));
     expect((await source.getRetweeters(post, null)).profiles).toHaveLength(PROFILE_PAGE_SIZE);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(callsTo(fetchMock, "retweeted_by")).toHaveLength(2);
+  });
+});
+
+describe("fetchMediaPosts", () => {
+  it("searches the account's own media posts, newest first", async () => {
+    const fetchMock = stubFetch(() => [200, { tweets: [], next_cursor: null }]);
+    await fetchMediaPosts("secret", "jack", "abc");
+
+    const url = new URL(callsTo(fetchMock, "search")[0]);
+    expect(url.searchParams.get("query")).toBe("from:jack filter:media -filter:replies");
+    expect(url.searchParams.get("type")).toBe("Latest");
+    expect(url.searchParams.get("cursor")).toBe("abc");
+  });
+
+  it("treats a missing account as having no media", async () => {
+    stubFetch(() => [404, {}]);
+    expect(await fetchMediaPosts("k", "gone", null)).toEqual({ tweets: [], next_cursor: null });
+  });
+
+  it("turns 429 into rate_limited", async () => {
+    stubFetch(() => [429, {}]);
+    await expect(fetchMediaPosts("k", "jack", null)).rejects.toEqual(new LookupError("rate_limited"));
+  });
+});
+
+describe("toMediaItem", () => {
+  it("maps a photo to a 360px JPEG thumbnail and a large full image", () => {
+    expect(toMediaItem(tweet(1, [photo(1, { media_url_https: "https://pbs.twimg.com/media/Abc.png" })]))).toEqual({
+      id: "201",
+      kind: "image",
+      postUrl: "https://x.com/user0/status/301",
+      placeholderColor: expect.stringMatching(/^#/),
+      thumbnailUrl: "https://pbs.twimg.com/media/Abc?format=jpg&name=360x360",
+      fullUrl: "https://pbs.twimg.com/media/Abc?format=png&name=large",
+      videoUrl: undefined,
+      width: 1200,
+      height: 800,
+      durationSeconds: undefined,
+    });
+  });
+
+  it("picks the best MP4 up to 720p for a video", () => {
+    const video = photo(2, {
+      type: "video",
+      video_info: {
+        duration_millis: 144_277,
+        variants: [
+          { content_type: "application/x-mpegURL", url: "https://video.twimg.com/v/pl.m3u8" },
+          { content_type: "video/mp4", bitrate: 832_000, url: "https://video.twimg.com/v/360.mp4" },
+          { content_type: "video/mp4", bitrate: 10_368_000, url: "https://video.twimg.com/v/1080.mp4" },
+          { content_type: "video/mp4", bitrate: 2_176_000, url: "https://video.twimg.com/v/720.mp4" },
+        ],
+      },
+    });
+    expect(toMediaItem(tweet(2, [video]))).toMatchObject({
+      kind: "video",
+      videoUrl: "https://video.twimg.com/v/720.mp4",
+      durationSeconds: 144,
+    });
+  });
+
+  it("falls back to the smallest MP4 when all are over the cap", () => {
+    const variants = [
+      { content_type: "video/mp4", bitrate: 9_000_000, url: "https://video.twimg.com/v/big.mp4" },
+      { content_type: "video/mp4", bitrate: 5_000_000, url: "https://video.twimg.com/v/less.mp4" },
+    ];
+    expect(toMediaItem(tweet(3, [photo(3, { type: "video", video_info: { variants } })]))?.videoUrl).toBe(
+      "https://video.twimg.com/v/less.mp4",
+    );
+  });
+
+  it("shows a GIF as a video without a duration", () => {
+    const gif = photo(4, {
+      type: "animated_gif",
+      video_info: { variants: [{ content_type: "video/mp4", bitrate: 0, url: "https://video.twimg.com/g.mp4" }] },
+    });
+    expect(toMediaItem(tweet(4, [gif]))).toMatchObject({ kind: "video", durationSeconds: undefined });
+  });
+
+  it("uses the first media of a post with several", () => {
+    expect(toMediaItem(tweet(5, [photo(51), photo(52)]))?.id).toBe("2051");
+  });
+
+  it.each([
+    ["a text post", tweet(6, null)],
+    ["an empty media list", tweet(7, [])],
+    ["a retweet", { ...tweet(8), retweeted_status: {} }],
+    ["media off X's CDN", tweet(9, [photo(9, { media_url_https: "https://example.com/a.jpg" })])],
+    ["a video with no MP4", tweet(10, [photo(10, { type: "video", video_info: { variants: [] } })])],
+  ])("skips %s", (_, t) => {
+    expect(toMediaItem(t)).toBeNull();
+  });
+});
+
+describe("createSocialDataSource media", () => {
+  it(`fills each card with up to ${CARD_MEDIA_COUNT} media posts, skipping text posts`, async () => {
+    const fetchMock = stubFetch([200, { users: users(PROFILE_PAGE_SIZE), next_cursor: null }], (handle) => {
+      if (handle === "user0") return [200, { tweets: [tweet(0, null, "user0"), ...tweets(12)], next_cursor: "m2" }];
+      if (handle === "user1") return [200, { tweets: tweets(2, "user1"), next_cursor: null }];
+      return [200, NO_MEDIA];
+    });
+    const page = await createSocialDataSource("k").getRetweeters(post, null);
+
+    expect(page.profiles[0].recentMedia).toHaveLength(CARD_MEDIA_COUNT);
+    expect(page.profiles[0].recentMedia[0].id).toBe("200");
+    expect(page.profiles[1].recentMedia.map((m) => m.postUrl)).toEqual([
+      "https://x.com/user1/status/300",
+      "https://x.com/user1/status/301",
+    ]);
+    expect(page.profiles[2].recentMedia).toEqual([]);
+    // One search per profile: the first page already filled user0's card.
+    expect(callsTo(fetchMock, "search")).toHaveLength(PROFILE_PAGE_SIZE);
+  });
+
+  it("reads a second search page to fill a card, but no more", async () => {
+    const fetchMock = stubFetch([200, { users: users(5), next_cursor: null }], (handle, cursor) =>
+      handle === "user0" ? [200, { tweets: tweets(3, "user0", Number(cursor ?? 0)), next_cursor: String(Number(cursor ?? 0) + 3) }] : [200, NO_MEDIA],
+    );
+    const page = await createSocialDataSource("k").getRetweeters(post, null);
+
+    expect(page.profiles[0].recentMedia).toHaveLength(6);
+    expect(callsTo(fetchMock, "search").filter((u) => u.includes("user0"))).toHaveLength(2);
+  });
+
+  it("leaves a card empty when its media lookup fails", async () => {
+    stubFetch([200, { users: users(5), next_cursor: null }], (handle) =>
+      handle === "user0" ? [500, {}] : [200, { tweets: tweets(1, handle), next_cursor: null }],
+    );
+    const page = await createSocialDataSource("k").getRetweeters(post, null);
+    expect(page.profiles[0].recentMedia).toEqual([]);
+    expect(page.profiles[1].recentMedia).toHaveLength(1);
+  });
+
+  it("serves the profile dialog's first page from the card's search", async () => {
+    const fetchMock = stubFetch([200, { users: users(5), next_cursor: null }], (handle) => [
+      200,
+      { tweets: tweets(12, handle), next_cursor: "m2" },
+    ]);
+    const source = createSocialDataSource("k");
+    const card = (await source.getRetweeters(post, null)).profiles[0];
+    const searches = callsTo(fetchMock, "search").length;
+
+    const media = await source.getProfileMedia("USER0", null);
+    expect(media.items).toEqual(card.recentMedia);
+    expect(media.items).toHaveLength(MEDIA_PAGE_SIZE);
+    expect(callsTo(fetchMock, "search")).toHaveLength(searches);
+  });
+
+  it(`pages the profile dialog ${MEDIA_PAGE_SIZE} at a time, then moves to the next search page`, async () => {
+    // Two search pages of 12 and 9: slices of 9, 9 (3 + 6) and 3.
+    const fetchMock = stubFetch((_, cursor) =>
+      cursor === null
+        ? [200, { tweets: tweets(12), next_cursor: "m2" }]
+        : [200, { tweets: tweets(9, "user0", 12), next_cursor: null }],
+    );
+    const source = createSocialDataSource("k");
+    const ids: string[][] = [];
+    let cursor: string | null = null;
+    do {
+      const page = await source.getProfileMedia("user0", cursor);
+      ids.push(page.items.map((m) => m.id));
+      cursor = page.nextCursor;
+    } while (cursor && ids.length < 10);
+
+    expect(ids.map((p) => p.length)).toEqual([9, 9, 3]);
+    expect(new Set(ids.flat()).size).toBe(21);
+    // Each search page fetched once: the rest come from the cache.
+    expect(callsTo(fetchMock, "search")).toHaveLength(2);
+  });
+
+  it("caches each profile's search pages, so paging again costs nothing", async () => {
+    const fetchMock = stubFetch((_, cursor) =>
+      cursor === null
+        ? [200, { tweets: tweets(12), next_cursor: "m2" }]
+        : [200, { tweets: tweets(12, "user0", 12), next_cursor: null }],
+    );
+    const source = createSocialDataSource("k");
+    const first = await source.getProfileMedia("user0", null);
+    const second = await source.getProfileMedia("user0", first.nextCursor);
+    const calls = callsTo(fetchMock, "search").length;
+
+    expect(await source.getProfileMedia("User0", null)).toEqual(first);
+    expect(await source.getProfileMedia("user0", first.nextCursor)).toEqual(second);
+    expect(callsTo(fetchMock, "search")).toHaveLength(calls);
+  });
+
+  it("stops paging the profile dialog on an empty search page", async () => {
+    stubFetch((_, cursor) =>
+      cursor === null ? [200, { tweets: tweets(4), next_cursor: "m2" }] : [200, { tweets: [], next_cursor: "m3" }],
+    );
+    const source = createSocialDataSource("k");
+    const page = await source.getProfileMedia("user0", null);
+    expect(page.items).toHaveLength(4);
+    expect(page.nextCursor).toBeNull();
   });
 });

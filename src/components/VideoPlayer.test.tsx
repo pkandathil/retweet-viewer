@@ -1,6 +1,6 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MediaItem } from "@/lib/types";
 import { VideoPlayer } from "./VideoPlayer";
 
@@ -55,4 +55,42 @@ describe("VideoPlayer", () => {
     expect(video(container).currentTime).toBe(7);
     expect(screen.getByText("0:07 / 0:14")).toBeInTheDocument();
   });
+
+  it("plays straight away with autoPlay", async () => {
+    const { container } = render(<VideoPlayer item={item} autoPlay />);
+    expect(await screen.findByRole("button", { name: "Pause video" })).toBeInTheDocument();
+    expect(video(container).paused).toBe(false);
+    expect(video(container).muted).toBe(false);
+  });
+
+  it("plays muted when the browser won't autoplay with sound, and can unmute", async () => {
+    const play = HTMLMediaElement.prototype.play;
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (this: HTMLMediaElement) {
+      return this.muted ? play.call(this) : Promise.reject(new DOMException("no sound", "NotAllowedError"));
+    });
+    const { container } = render(<VideoPlayer item={item} autoPlay />);
+
+    expect(await screen.findByRole("button", { name: "Pause video" })).toBeInTheDocument();
+    expect(video(container).muted).toBe(true);
+    await userEvent.click(screen.getByRole("button", { name: "Unmute" }));
+    expect(video(container).muted).toBe(false);
+    expect(screen.getByRole("button", { name: "Mute" })).toBeInTheDocument();
+  });
+
+  it("shows the play button if it can't autoplay at all", async () => {
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockRejectedValue(new DOMException("no", "NotAllowedError"));
+    render(<VideoPlayer item={item} autoPlay />);
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Play video" })).toHaveLength(2));
+  });
+
+  it("says so when the video can't load, with a link to the post", () => {
+    const { container } = render(<VideoPlayer item={item} />);
+    fireEvent.error(video(container));
+    expect(screen.getByRole("alert")).toHaveTextContent(/couldn.t load this video/i);
+    expect(screen.getByRole("link", { name: "Watch it on X" })).toHaveAttribute("href", item.postUrl);
+  });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });

@@ -5,6 +5,9 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "Who retweeted this? — Retweet Viewer",
   description: "Paste a link to a post on X / Twitter to see every profile that reposted it, with their stats and latest media.",
+  // X's video CDN (video.twimg.com) answers 403 to a Referer from another
+  // site, and <video> has no referrerpolicy attribute: send no Referer off-site.
+  referrer: "same-origin",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
