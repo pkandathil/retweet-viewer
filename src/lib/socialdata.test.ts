@@ -55,15 +55,21 @@ function tweets(count: number, handle = "user0", from = 0) {
 
 const NO_MEDIA: SocialDataSearchResponse = { tweets: [], next_cursor: null };
 
+/** One media post: what every account has unless a test says otherwise. */
+function oneMedia(handle: string): [number, unknown] {
+  return [200, { tweets: tweets(1, handle), next_cursor: null }];
+}
+
 /**
  * Stubs fetch. Retweeters calls (and any non-search call) get `responses` in
- * order; media searches get `search(handle, cursor)`, which defaults to none.
+ * order; media searches get `search(handle, cursor)`, which defaults to one
+ * media post per account.
  */
 function stubFetch(
   ...args: Array<[number, unknown]> | [...Array<[number, unknown]>, (handle: string, cursor: string | null) => [number, unknown]]
 ) {
   const last = args.at(-1);
-  const search = typeof last === "function" ? last : () => [200, NO_MEDIA] as [number, unknown];
+  const search = typeof last === "function" ? last : oneMedia;
   const responses = (typeof last === "function" ? args.slice(0, -1) : args) as Array<[number, unknown]>;
   const fetchMock = vi.fn<(input: URL | string, init?: { headers: Record<string, string> }) => Promise<Response>>(async (input) => {
     const url = new URL(String(input));
@@ -185,14 +191,14 @@ describe("createSocialDataSource", () => {
     expect(decodeCursor(page.nextCursor)).toEqual({ upstream: null, offset: PROFILE_PAGE_SIZE });
   });
 
-  it("serves the rest of a SocialData page before fetching the next one", async () => {
+  it("serves the rest of a SocialData page, then fills from the next one", async () => {
     const fetchMock = stubFetch(
       [200, { users: users(20), next_cursor: "c2" }],
       [200, { users: users(25).slice(20), next_cursor: null }],
     );
     const pages = await readAll(createSocialDataSource("k"));
 
-    expect(pages.map((p) => p.length)).toEqual([9, 9, 2, 5]);
+    expect(pages.map((p) => p.length)).toEqual([9, 9, 7]);
     expect(pages.flat()).toEqual(users(25).map((u) => u.screen_name));
     const calls = callsTo(fetchMock, "retweeted_by");
     expect(calls).toHaveLength(2);
@@ -294,6 +300,71 @@ describe("createSocialDataSource", () => {
   });
 });
 
+describe("createSocialDataSource without media", () => {
+  /** Accounts whose number is in `bare` have no media posts. */
+  function mediaExcept(...bare: number[]) {
+    return (handle: string): [number, unknown] =>
+      bare.includes(Number(handle.replace("user", ""))) ? [200, NO_MEDIA] : oneMedia(handle);
+  }
+
+  it("never sends a profile with no media posts, and fills the page from further on", async () => {
+    const fetchMock = stubFetch([200, { users: users(20), next_cursor: null }], mediaExcept(1, 4, 5));
+    const page = await createSocialDataSource("k").getRetweeters(post, null);
+
+    expect(page.profiles.map((p) => p.handle)).toEqual(["user0", "user2", "user3", "user6", "user7", "user8", "user9", "user10", "user11"]);
+    expect(page.profiles.every((p) => p.recentMedia.length > 0)).toBe(true);
+    // The next page starts just past the last account checked.
+    expect(decodeCursor(page.nextCursor)).toEqual({ upstream: null, offset: 12 });
+    // Searches only for as many accounts as the page still needed: 9, then 3.
+    expect(callsTo(fetchMock, "search")).toHaveLength(12);
+  });
+
+  it("reads on through SocialData's pages to fill a page", async () => {
+    stubFetch(
+      [200, { users: users(9), next_cursor: "c2" }],
+      [200, { users: users(20).slice(9), next_cursor: null }],
+      mediaExcept(0, 1, 2, 3),
+    );
+    const page = await createSocialDataSource("k").getRetweeters(post, null);
+    expect(page.profiles.map((p) => p.handle)).toEqual(users(13).slice(4).map((u) => u.screen_name));
+    expect(decodeCursor(page.nextCursor)).toEqual({ upstream: "c2", offset: 4 });
+  });
+
+  it("pages through everyone with media without repeats, then stops", async () => {
+    stubFetch(
+      [200, { users: users(15), next_cursor: "c2" }],
+      [200, { users: users(30).slice(15), next_cursor: null }],
+      mediaExcept(2, 9, 14, 15, 16, 28, 29),
+    );
+    const source = createSocialDataSource("k");
+    const handles: string[] = [];
+    let cursor: string | null = null;
+    do {
+      const page = await source.getRetweeters(post, cursor);
+      handles.push(...page.profiles.map((p) => p.handle));
+      cursor = page.nextCursor;
+    } while (cursor !== null && handles.length < 100);
+
+    const bare = new Set(["user2", "user9", "user14", "user15", "user16", "user28", "user29"]);
+    expect(handles).toEqual(users(30).map((u) => u.screen_name).filter((h) => !bare.has(h)));
+  });
+
+  it("ends with an empty page when nobody further on has media", async () => {
+    stubFetch([200, { users: users(14), next_cursor: null }], mediaExcept(9, 10, 11, 12, 13));
+    const source = createSocialDataSource("k");
+    const first = await source.getRetweeters(post, null);
+    expect(first.profiles).toHaveLength(9);
+    expect(await source.getRetweeters(post, first.nextCursor)).toEqual({ profiles: [], nextCursor: null });
+  });
+
+  it("throws not_enough_retweets when fewer than 5 retweeters have media", async () => {
+    stubFetch([200, { users: users(12), next_cursor: null }], mediaExcept(0, 1, 2, 3, 4, 5, 6, 7));
+    await expect(createSocialDataSource("k").getRetweeters(post, null)).rejects.toEqual(
+      new LookupError("not_enough_retweets"),
+    );
+  });
+});
+
 describe("fetchMediaPosts", () => {
   it("searches the account's own media posts, newest first", async () => {
     const fetchMock = stubFetch(() => [200, { tweets: [], next_cursor: null }]);
@@ -390,7 +461,7 @@ describe("createSocialDataSource media", () => {
     const fetchMock = stubFetch([200, { users: users(PROFILE_PAGE_SIZE), next_cursor: null }], (handle) => {
       if (handle === "user0") return [200, { tweets: [tweet(0, null, "user0"), ...tweets(12)], next_cursor: "m2" }];
       if (handle === "user1") return [200, { tweets: tweets(2, "user1"), next_cursor: null }];
-      return [200, NO_MEDIA];
+      return oneMedia(handle);
     });
     const page = await createSocialDataSource("k").getRetweeters(post, null);
 
@@ -400,14 +471,13 @@ describe("createSocialDataSource media", () => {
       "https://x.com/user1/status/300",
       "https://x.com/user1/status/301",
     ]);
-    expect(page.profiles[2].recentMedia).toEqual([]);
     // One search per profile: the first page already filled user0's card.
     expect(callsTo(fetchMock, "search")).toHaveLength(PROFILE_PAGE_SIZE);
   });
 
   it("reads a second search page to fill a card, but no more", async () => {
     const fetchMock = stubFetch([200, { users: users(5), next_cursor: null }], (handle, cursor) =>
-      handle === "user0" ? [200, { tweets: tweets(3, "user0", Number(cursor ?? 0)), next_cursor: String(Number(cursor ?? 0) + 3) }] : [200, NO_MEDIA],
+      handle === "user0" ? [200, { tweets: tweets(3, "user0", Number(cursor ?? 0)), next_cursor: String(Number(cursor ?? 0) + 3) }] : oneMedia(handle),
     );
     const page = await createSocialDataSource("k").getRetweeters(post, null);
 
@@ -415,13 +485,15 @@ describe("createSocialDataSource media", () => {
     expect(callsTo(fetchMock, "search").filter((u) => u.includes("user0"))).toHaveLength(2);
   });
 
-  it("leaves a card empty when its media lookup fails", async () => {
-    stubFetch([200, { users: users(5), next_cursor: null }], (handle) =>
-      handle === "user0" ? [500, {}] : [200, { tweets: tweets(1, handle), next_cursor: null }],
-    );
+  it("leaves out a profile whose media lookup fails", async () => {
+    stubFetch([200, { users: users(6), next_cursor: null }], (handle) => (handle === "user0" ? [500, {}] : oneMedia(handle)));
     const page = await createSocialDataSource("k").getRetweeters(post, null);
-    expect(page.profiles[0].recentMedia).toEqual([]);
-    expect(page.profiles[1].recentMedia).toHaveLength(1);
+    expect(page.profiles.map((p) => p.handle)).toEqual(["user1", "user2", "user3", "user4", "user5"]);
+  });
+
+  it("fails the page when a media lookup is rate limited", async () => {
+    stubFetch([200, { users: users(6), next_cursor: null }], (handle) => (handle === "user3" ? [429, {}] : oneMedia(handle)));
+    await expect(createSocialDataSource("k").getRetweeters(post, null)).rejects.toEqual(new LookupError("rate_limited"));
   });
 
   it("serves the profile dialog's first page from the card's search", async () => {

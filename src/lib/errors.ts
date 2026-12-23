@@ -20,7 +20,7 @@ export const ERROR_COPY: Record<LookupErrorCode, ErrorCopy> = {
   },
   not_enough_retweets: {
     title: "Not enough retweets",
-    body: "We need at least 5 profiles that reposted this post to show results.",
+    body: "We need at least 5 profiles that reposted this post and have posted photos or videos to show results.",
   },
   rate_limited: {
     title: "Too many requests",
