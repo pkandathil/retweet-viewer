@@ -83,6 +83,17 @@ describe("VideoPlayer", () => {
     await waitFor(() => expect(screen.getAllByRole("button", { name: "Play video" })).toHaveLength(2));
   });
 
+  it("stops playing and drops its source when it goes away, so the download stops", () => {
+    const load = vi.spyOn(HTMLMediaElement.prototype, "load");
+    const { container, unmount } = render(<VideoPlayer item={item} autoPlay />);
+    const v = video(container);
+    expect(v.paused).toBe(false);
+    unmount();
+    expect(v.paused).toBe(true);
+    expect(v).not.toHaveAttribute("src");
+    expect(load).toHaveBeenCalled();
+  });
+
   it("says so when the video can't load, with a link to the post", () => {
     const { container } = render(<VideoPlayer item={item} />);
     fireEvent.error(video(container));
