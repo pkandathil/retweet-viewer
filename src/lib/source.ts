@@ -1,7 +1,7 @@
 /**
- * Where retweeter data comes from. The app ships with a mock source; a real
- * one (X API, a scraper, a cache) implements the same interface and is
- * swapped in by `getSource()`.
+ * Where retweeter data comes from. The mock source here needs no key and also
+ * runs in the browser (Storybook). The real one is in socialdata.ts, and the
+ * API routes pick between them with `getSource()` in get-source.ts.
  */
 import { mockMediaPage, mockMediaTotal, mockProfile, seededRandom } from "./mock/data";
 import type { PostRef } from "./post-url";
@@ -54,7 +54,3 @@ export const mockSource: RetweetersSource = {
     return { items, total, nextCursor: end < total ? String(end) : null };
   },
 };
-
-export function getSource(): RetweetersSource {
-  return mockSource;
-}
