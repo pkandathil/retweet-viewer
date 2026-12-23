@@ -6,7 +6,7 @@ import { createLogger, short, since } from "./logger";
 import { PLACEHOLDER_COLORS, seededRandom } from "./mock/data";
 import { MEDIA_PAGE_SIZE, PROFILE_PAGE_SIZE, type RetweetersSource } from "./source";
 import { TtlCache } from "./ttl-cache";
-import { LookupError, MIN_RETWEETERS, type MediaItem, type MediaPage, type Profile, type RetweetersPage } from "./types";
+import { LookupError, MIN_RETWEETERS, type MediaItem, type MediaPage, type Profile } from "./types";
 
 export const SOCIALDATA_BASE_URL = "https://api.socialdata.tools";
 export const RETWEETERS_CACHE_TTL_MS = 60 * 60 * 1000;
@@ -281,22 +281,13 @@ function nextRetweetersCursor(raw: SocialDataRetweetersResponse, upstream: strin
 }
 
 /**
- * Cuts one app page of `pageSize` profiles out of a SocialData page. The next
- * cursor stays on the same SocialData page until it runs out, then moves to
- * SocialData's next page.
+ * Where to read after `offset` users of `raw`: the rest of that SocialData
+ * page, then its next page, or null at the end.
  */
-export function toRetweetersPage(
-  raw: SocialDataRetweetersResponse,
-  at: RetweetersCursor,
-  pageSize = PROFILE_PAGE_SIZE,
-): RetweetersPage {
-  const users = raw.users;
-  const upstreamNext = nextRetweetersCursor(raw, at.upstream);
-  const end = at.offset + pageSize;
-  const profiles = users.slice(at.offset, end).map(toProfile);
-  const next: RetweetersCursor | null =
-    end < users.length ? { upstream: at.upstream, offset: end } : upstreamNext ? { upstream: upstreamNext, offset: 0 } : null;
-  return { profiles, nextCursor: next && encodeCursor(next) };
+function retweetersCursorAfter(raw: SocialDataRetweetersResponse, at: RetweetersCursor): RetweetersCursor | null {
+  if (at.offset < raw.users.length) return at;
+  const next = nextRetweetersCursor(raw, at.upstream);
+  return next === null ? null : { upstream: next, offset: 0 };
 }
 
 export interface SocialDataCaches {
@@ -349,11 +340,16 @@ export function createSocialDataSource(apiKey: string, caches: SocialDataCaches 
     return { items, nextCursor: encodeCursor(at) };
   }
 
-  /** A card's media: the dialog's first page. A failure leaves the card without media. */
+  /**
+   * A card's media: the dialog's first page. Rate limiting fails the whole
+   * lookup, so a retry can pick up where it left off; any other failure counts
+   * as no media, which leaves the profile out.
+   */
   async function recentMedia(handle: string): Promise<MediaItem[]> {
     try {
       return (await getProfileMedia(handle, null)).items;
     } catch (err) {
+      if (err instanceof LookupError && err.code === "rate_limited") throw err;
       log.warn({ handle, err }, "media lookup failed");
       return [];
     }
@@ -372,50 +368,45 @@ export function createSocialDataSource(apiKey: string, caches: SocialDataCaches 
   }
 
   return {
+    /**
+     * The next PROFILE_PAGE_SIZE retweeters that have media posts. Accounts
+     * with none are never sent. The retweeters endpoint has no media, so
+     * this reads on through the list, looking up media for as many users at
+     * once as the page still needs, until the page is full or the list ends.
+     * The cursor points just past the last user checked.
+     *
+     * A first load sends at least MIN_RETWEETERS profiles, or an error.
+     */
     async getRetweeters(post, cursor) {
-      let at = decodeCursor(cursor);
-      let raw: SocialDataRetweetersResponse;
-      // Users from earlier SocialData pages that go at the top of this app page.
-      const lead: SocialDataUser[] = [];
+      const start = performance.now();
+      const from = decodeCursor(cursor);
+      const firstLoad = from.upstream === null && from.offset === 0;
+      let at: RetweetersCursor | null = from;
+      const profiles: Profile[] = [];
+      let checked = 0;
 
-      if (at.upstream === null && at.offset === 0) {
-        // A first load shows at least MIN_RETWEETERS profiles, or none. SocialData
-        // can send a short page with a cursor to more, so read on until there are
-        // enough. Each page read on has at least one user, so this ends within
-        // MIN_RETWEETERS reads.
-        raw = await retweetersPage(post.statusId, null);
-        let next = nextRetweetersCursor(raw, null);
-        while (lead.length + raw.users.length < MIN_RETWEETERS && next !== null) {
-          lead.push(...raw.users);
-          at = { upstream: next, offset: 0 };
-          raw = await retweetersPage(post.statusId, next);
-          next = nextRetweetersCursor(raw, at.upstream);
-        }
-        const total = lead.length + raw.users.length;
-        if (total === 0) throw new LookupError("no_retweets");
-        if (total < MIN_RETWEETERS) throw new LookupError("not_enough_retweets");
-      } else {
-        raw = await retweetersPage(post.statusId, at.upstream);
+      // Each pass checks at least one user or moves to SocialData's next page,
+      // and nextRetweetersCursor ends on an empty page or a repeated cursor.
+      while (at !== null && profiles.length < PROFILE_PAGE_SIZE) {
+        const raw = await retweetersPage(post.statusId, at.upstream);
+        const batch = raw.users.slice(at.offset, at.offset + PROFILE_PAGE_SIZE - profiles.length);
+        const media = await Promise.all(batch.map((u) => recentMedia(u.screen_name)));
+        batch.forEach((u, i) => {
+          if (media[i].length > 0) profiles.push({ ...toProfile(u), recentMedia: media[i] });
+        });
+        checked += batch.length;
+        at = retweetersCursorAfter(raw, { upstream: at.upstream, offset: at.offset + batch.length });
       }
 
-      const rest = toRetweetersPage(raw, at, PROFILE_PAGE_SIZE - lead.length);
-      const page: RetweetersPage = { profiles: [...lead.map(toProfile), ...rest.profiles], nextCursor: rest.nextCursor };
       log.debug(
-        {
-          from: at.offset,
-          sent: page.profiles.length,
-          of: raw.users.length,
-          next: page.nextCursor === null ? "end" : at.offset + rest.profiles.length < raw.users.length ? "same page" : "next page",
-        },
-        "slice",
+        { checked, sent: profiles.length, dropped: checked - profiles.length, more: at !== null, ms: since(start) },
+        "retweeters with media",
       );
-
-      // The retweeters endpoint has no media: look it up for this page's
-      // profiles only, all at once.
-      const start = performance.now();
-      const media = await Promise.all(page.profiles.map((p) => recentMedia(p.handle)));
-      log.debug({ profiles: page.profiles.length, ms: since(start) }, "card media");
-      return { ...page, profiles: page.profiles.map((p, i) => ({ ...p, recentMedia: media[i] })) };
+      if (firstLoad) {
+        if (checked === 0) throw new LookupError("no_retweets");
+        if (profiles.length < MIN_RETWEETERS) throw new LookupError("not_enough_retweets");
+      }
+      return { profiles, nextCursor: at && encodeCursor(at) };
     },
 
     getProfileMedia,

@@ -58,10 +58,12 @@ describe("RetweetersApp", () => {
     await search(POST);
 
     expect(screen.getByRole("status")).toHaveTextContent(/finding retweeters/i);
+    expect(screen.getAllByTestId("profile-card-skeleton").length).toBeGreaterThan(0);
     expect(screen.getByRole("button", { name: /looking/i })).toHaveAttribute("aria-disabled", "true");
 
     page.resolve({ profiles: profiles.slice(0, 3), nextCursor: null });
     await waitFor(() => expect(cards()).toHaveLength(3));
+    expect(screen.queryByTestId("profile-card-skeleton")).not.toBeInTheDocument();
     expect(screen.getByText(/that.s everyone · 3 profiles/i)).toBeInTheDocument();
     expect(client.findRetweeters).toHaveBeenCalledWith(POST, null, expect.any(AbortSignal));
   });

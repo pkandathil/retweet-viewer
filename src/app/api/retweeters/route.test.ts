@@ -74,6 +74,18 @@ describe("GET /api/retweeters with SocialData", () => {
     }));
   }
 
+  /** One photo post: every account has media unless a test says otherwise. */
+  const ONE_PHOTO = {
+    tweets: [
+      {
+        id_str: "40",
+        user: { screen_name: "someone" },
+        entities: { media: [{ id_str: "41", type: "photo", media_url_https: "https://pbs.twimg.com/media/P.jpg" }] },
+      },
+    ],
+    next_cursor: null,
+  };
+
   /** Retweeters responses, in order. Media searches answer with `searchBody`. */
   let queue: Array<[number, unknown]>;
   let searchBody: unknown;
@@ -93,7 +105,7 @@ describe("GET /api/retweeters with SocialData", () => {
   beforeEach(() => {
     vi.stubEnv("SOCIALDATA_API_KEY", "test-key");
     queue = [];
-    searchBody = { tweets: [], next_cursor: null };
+    searchBody = ONE_PHOTO;
     fetchMock = vi.fn(async (input: URL | string) => {
       const [status, body] = String(input).includes("/twitter/search")
         ? [200, searchBody]
@@ -133,7 +145,8 @@ describe("GET /api/retweeters with SocialData", () => {
       cursor = body.nextCursor;
     } while (cursor && sizes.length < 10);
 
-    expect(sizes).toEqual([9, 9, 2, 3]);
+    // The second app page fills from SocialData's next page.
+    expect(sizes).toEqual([9, 9, 5]);
     expect(retweeterCalls()).toHaveLength(2);
     expect(retweeterCalls()[1]).toContain("cursor=next-1");
   });
@@ -210,14 +223,18 @@ describe("GET /api/retweeters with SocialData", () => {
         "socialdata request",
         "socialdata response",
         "socialdata cache miss",
-        "socialdata slice",
-        "socialdata card media",
+        "socialdata retweeters with media",
         "api/retweeters ok",
       ]);
       expect(logs.lines.filter((l) => l.msg === "media cache miss")).toHaveLength(9);
       expect(logs.lines.map((l) => l.requestId)).toEqual(logs.lines.map(() => requestId));
       expect(logs.lines.find((l) => l.msg === "response")).toMatchObject({ status: 200, users: 20, next_cursor: "next-1" });
-      expect(logs.lines.find((l) => l.msg === "slice")).toMatchObject({ from: 0, sent: 9, of: 20, next: "same page" });
+      expect(logs.lines.find((l) => l.msg === "retweeters with media")).toMatchObject({
+        checked: 9,
+        sent: 9,
+        dropped: 0,
+        more: true,
+      });
       expect(logs.lines.at(-1)).toMatchObject({ post: "1870000000000000000", status: 200, profiles: 9, more: true });
       expect(logs.raw.join("")).not.toContain("test-key");
     } finally {
@@ -261,13 +278,22 @@ describe("GET /api/retweeters with SocialData", () => {
     ]);
   });
 
-  it("still answers when a media search fails", async () => {
+  it("answers 422 not_enough_retweets when no retweeter has media", async () => {
+    respond(200, { users: users(9), next_cursor: null });
+    searchBody = { tweets: [], next_cursor: null };
+    const GET = await loadRoute();
+    const res = await GET(request(urlParam(post)));
+    expect(res.status).toBe(422);
+    expect(await res.json()).toEqual({ error: "not_enough_retweets" });
+  });
+
+  it("leaves out profiles whose media search fails", async () => {
     respond(200, { users: users(9), next_cursor: null });
     searchBody = { message: "not a search response" };
     const GET = await loadRoute();
     const res = await GET(request(urlParam(post)));
-    expect(res.status).toBe(200);
-    expect((await res.json()).profiles.every((p: { recentMedia: unknown[] }) => p.recentMedia.length === 0)).toBe(true);
+    expect(res.status).toBe(422);
+    expect(await res.json()).toEqual({ error: "not_enough_retweets" });
   });
 
   it("keeps a safe x-request-id from the caller", async () => {
