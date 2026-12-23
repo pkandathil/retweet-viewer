@@ -9,8 +9,13 @@ import { usePager } from "@/hooks/usePager";
 import { LoadingStatus } from "./LoadingStatus";
 import { MediaViewerDialog } from "./MediaViewerDialog";
 import { ProfileCard } from "./ProfileCard";
+import { ProfileCardSkeleton } from "./ProfileCardSkeleton";
 import { ProfileMediaDialog } from "./ProfileMediaDialog";
 import { SearchForm } from "./SearchForm";
+
+const PROFILE_GRID = "grid grid-cols-1 gap-4 sm:grid-cols-[repeat(auto-fill,minmax(300px,1fr))] sm:gap-6";
+/** Skeleton cards shown while the first page loads: two on a phone, six from sm up. */
+const SKELETON_CARDS = 6;
 
 export interface RetweetersAppProps {
   /** Where data comes from. Defaults to the app's /api routes. */
@@ -97,12 +102,21 @@ export function RetweetersApp({ client = httpClient, initialUrl = "" }: Retweete
           </p>
         )}
 
-        {firstPageLoading && <LoadingStatus label="Finding retweeters…" className="py-6" />}
+        {firstPageLoading && (
+          <>
+            <LoadingStatus label="Finding retweeters…" className="pt-0 pb-5 sm:pb-8" />
+            <div className={PROFILE_GRID}>
+              {Array.from({ length: SKELETON_CARDS }, (_, i) => (
+                <ProfileCardSkeleton key={i} delayMs={i * 150} className={i >= 2 ? "hidden sm:flex" : undefined} />
+              ))}
+            </div>
+          </>
+        )}
 
         {profiles.items.length > 0 && (
           <>
             <h2 className="sr-only">Profiles that reposted this post</h2>
-            <ul className="grid grid-cols-1 gap-4 sm:grid-cols-[repeat(auto-fill,minmax(300px,1fr))] sm:gap-6">
+            <ul className={PROFILE_GRID}>
               {profiles.items.map((p) => (
                 <li key={p.id}>
                   <ProfileCard profile={p} onOpenMedia={setViewerItem} onViewMore={setActiveProfile} />
