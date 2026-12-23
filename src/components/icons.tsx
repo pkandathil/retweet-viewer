@@ -58,3 +58,17 @@ export const PauseIcon = ({ size = 12, ...rest }: IconProps) => (
     <path d="M2.5 1.5h2.5v9H2.5zM7 1.5h2.5v9H7z" />
   </svg>
 );
+
+export const SoundIcon = (p: IconProps) => (
+  <Stroke {...p}>
+    <path d="M11 5 6 9H2v6h4l5 4z" />
+    <path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14" />
+  </Stroke>
+);
+
+export const MutedIcon = (p: IconProps) => (
+  <Stroke {...p}>
+    <path d="M11 5 6 9H2v6h4l5 4z" />
+    <path d="m22 9-6 6M16 9l6 6" />
+  </Stroke>
+);

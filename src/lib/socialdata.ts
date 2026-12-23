@@ -4,12 +4,17 @@
  */
 import { createLogger, short, since } from "./logger";
 import { PLACEHOLDER_COLORS, seededRandom } from "./mock/data";
-import { PROFILE_PAGE_SIZE, type RetweetersSource } from "./source";
+import { MEDIA_PAGE_SIZE, PROFILE_PAGE_SIZE, type RetweetersSource } from "./source";
 import { TtlCache } from "./ttl-cache";
-import { LookupError, MIN_RETWEETERS, type Profile, type RetweetersPage } from "./types";
+import { LookupError, MIN_RETWEETERS, type MediaItem, type MediaPage, type Profile, type RetweetersPage } from "./types";
 
 export const SOCIALDATA_BASE_URL = "https://api.socialdata.tools";
 export const RETWEETERS_CACHE_TTL_MS = 60 * 60 * 1000;
+export const MEDIA_CACHE_TTL_MS = 60 * 60 * 1000;
+/** Media posts shown on each profile card, and in each page of the profile dialog. */
+export const CARD_MEDIA_COUNT = MEDIA_PAGE_SIZE;
+/** Search pages read at most to fill one page of media, so a quiet account costs little. */
+const MEDIA_MAX_SEARCH_PAGES = 2;
 const REQUEST_TIMEOUT_MS = 15_000;
 
 const log = createLogger("socialdata");
@@ -30,6 +35,62 @@ export interface SocialDataRetweetersResponse {
   next_cursor?: string | null;
 }
 
+/** The fields we use from a tweet's `entities.media` entry. */
+export interface SocialDataMedia {
+  id_str: string;
+  type: "photo" | "video" | "animated_gif";
+  /** pbs.twimg.com image: the photo, or a video's poster frame. */
+  media_url_https: string;
+  original_info?: { width: number; height: number } | null;
+  video_info?: {
+    duration_millis?: number;
+    variants: Array<{ content_type: string; url: string; bitrate?: number }>;
+  } | null;
+}
+
+export interface SocialDataTweet {
+  id_str: string;
+  user: { screen_name: string };
+  entities?: { media?: SocialDataMedia[] | null } | null;
+  extended_entities?: { media?: SocialDataMedia[] | null } | null;
+  retweeted_status?: unknown;
+}
+
+export interface SocialDataSearchResponse {
+  tweets: SocialDataTweet[];
+  next_cursor?: string | null;
+}
+
+/**
+ * GET a SocialData path. A 404 returns what `onNotFound` returns (or throws),
+ * 429 throws LookupError("rate_limited"), and anything else that isn't 2xx
+ * throws a plain Error.
+ */
+async function socialDataGet<T>(apiKey: string, url: URL, onNotFound: () => T): Promise<{ status: number; body: T }> {
+  const start = performance.now();
+  log.debug({ path: url.pathname, cursor: short(url.searchParams.get("cursor")) }, "request");
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+  } catch (err) {
+    log.debug({ path: url.pathname, ms: since(start), err }, "request failed");
+    throw err;
+  }
+  if (!res.ok) log.debug({ path: url.pathname, status: res.status, ms: since(start) }, "response");
+
+  if (res.status === 404) return { status: res.status, body: onNotFound() };
+  if (res.status === 429) throw new LookupError("rate_limited");
+  if (!res.ok) {
+    // 401 bad key, 402 out of credit, 5xx on their side: the person can't fix these.
+    const detail = await res.text().catch(() => "");
+    throw new Error(`SocialData responded ${res.status}: ${detail.slice(0, 200)}`);
+  }
+  return { status: res.status, body: (await res.json()) as T };
+}
+
 /**
  * GET /twitter/tweets/:id/retweeted_by. Throws LookupError for a missing post
  * (404) and rate limiting (429), and a plain Error for anything else.
@@ -43,31 +104,43 @@ export async function fetchRetweetedBy(
   if (cursor) url.searchParams.set("cursor", cursor);
 
   const start = performance.now();
-  log.debug({ path: url.pathname, cursor: short(cursor) }, "request");
-  let res: Response;
-  try {
-    res = await fetch(url, {
-      headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
-  } catch (err) {
-    log.debug({ path: url.pathname, ms: since(start), err }, "request failed");
-    throw err;
-  }
-  if (!res.ok) log.debug({ status: res.status, ms: since(start) }, "response");
-
-  if (res.status === 404) throw new LookupError("post_not_found");
-  if (res.status === 429) throw new LookupError("rate_limited");
-  if (!res.ok) {
-    // 401 bad key, 402 out of credit, 5xx on their side: the person can't fix these.
-    const detail = await res.text().catch(() => "");
-    throw new Error(`SocialData responded ${res.status}: ${detail.slice(0, 200)}`);
-  }
-
-  const body = (await res.json()) as SocialDataRetweetersResponse;
+  const { status, body } = await socialDataGet<SocialDataRetweetersResponse>(apiKey, url, () => {
+    throw new LookupError("post_not_found");
+  });
   if (!Array.isArray(body?.users)) throw new Error("SocialData response has no users array");
   log.debug(
-    { status: res.status, users: body.users.length, next_cursor: short(body.next_cursor) ?? null, ms: since(start) },
+    { status, users: body.users.length, next_cursor: short(body.next_cursor) ?? null, ms: since(start) },
+    "response",
+  );
+  return body;
+}
+
+/**
+ * The newest media posts by `handle`: GET /twitter/search with
+ * `from:<handle> filter:media`, newest first. SocialData has no media-tab or
+ * multi-user endpoint, and a combined `(from:a OR from:b)` search lets busy
+ * accounts crowd out quiet ones, so this runs once per profile. Replies and
+ * retweets are left out. ~20 tweets a page, billed per tweet.
+ */
+export async function fetchMediaPosts(
+  apiKey: string,
+  handle: string,
+  cursor: string | null,
+): Promise<SocialDataSearchResponse> {
+  const url = new URL("/twitter/search", SOCIALDATA_BASE_URL);
+  url.searchParams.set("query", `from:${handle} filter:media -filter:replies`);
+  url.searchParams.set("type", "Latest");
+  if (cursor) url.searchParams.set("cursor", cursor);
+
+  const start = performance.now();
+  // A 404 would be an account that's gone: show it as having no media.
+  const { status, body } = await socialDataGet<SocialDataSearchResponse>(apiKey, url, () => ({
+    tweets: [],
+    next_cursor: null,
+  }));
+  if (!Array.isArray(body?.tweets)) throw new Error("SocialData response has no tweets array");
+  log.debug(
+    { status, handle, tweets: body.tweets.length, next_cursor: short(body.next_cursor) ?? null, ms: since(start) },
     "response",
   );
   return body;
@@ -97,14 +170,88 @@ export function toProfile(user: SocialDataUser): Profile {
     followers: user.followers_count ?? 0,
     following: user.friends_count ?? 0,
     tweets: user.statuses_count ?? 0,
-    // The retweeters endpoint doesn't include media.
+    // The retweeters endpoint has no media: the source fills this in.
     recentMedia: [],
   };
 }
 
 /**
- * Where the app is in the retweeter list: a SocialData page (null for the
- * first) and how many of its users have been sent already.
+ * A pbs.twimg.com image at one of X's named sizes. `360x360` is a center crop
+ * (~15 KB) for tiles; `large` fits within 2048px for the viewer.
+ */
+function imageAt(url: string, name: "360x360" | "large"): string | undefined {
+  try {
+    const u = new URL(url);
+    if (u.hostname !== "pbs.twimg.com") return undefined;
+    const ext = u.pathname.match(/\.(\w+)$/)?.[1] ?? "jpg";
+    // Tiles are always JPEG: a PNG poster frame is several times bigger.
+    const format = name === "large" ? ext : "jpg";
+    return `${u.origin}${u.pathname.replace(/\.\w+$/, "")}?format=${format}&name=${name}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Bitrate cap for the viewer's MP4: 720p, not the multi-megabit 1080p. */
+const MAX_VIDEO_BITRATE = 2_500_000;
+
+/** The best MP4 under the cap, else the smallest. (The HLS playlist needs a player library.) */
+function videoUrlOf(media: SocialDataMedia): string | undefined {
+  const mp4s = (media.video_info?.variants ?? [])
+    .filter((v) => v.content_type === "video/mp4" && v.url.startsWith("https://video.twimg.com/"))
+    .sort((a, b) => (a.bitrate ?? 0) - (b.bitrate ?? 0));
+  const fits = mp4s.filter((v) => (v.bitrate ?? 0) <= MAX_VIDEO_BITRATE);
+  return (fits.at(-1) ?? mp4s[0])?.url;
+}
+
+/**
+ * One tile per post: its first photo or video. Null for a post with no
+ * usable media (text only, a retweet, or media off X's CDN).
+ */
+export function toMediaItem(tweet: SocialDataTweet): MediaItem | null {
+  if (tweet.retweeted_status) return null;
+  const media = (tweet.extended_entities?.media ?? tweet.entities?.media ?? []).find((m) =>
+    ["photo", "video", "animated_gif"].includes(m.type),
+  );
+  if (!media) return null;
+  const thumbnailUrl = imageAt(media.media_url_https, "360x360");
+  if (!thumbnailUrl) return null;
+
+  const isVideo = media.type !== "photo";
+  const videoUrl = isVideo ? videoUrlOf(media) : undefined;
+  if (isVideo && !videoUrl) return null;
+
+  const rand = seededRandom(media.id_str);
+  const duration = media.video_info?.duration_millis;
+  return {
+    id: media.id_str,
+    kind: isVideo ? "video" : "image",
+    postUrl: `https://x.com/${tweet.user.screen_name}/status/${tweet.id_str}`,
+    placeholderColor: PLACEHOLDER_COLORS[Math.floor(rand() * PLACEHOLDER_COLORS.length)],
+    thumbnailUrl,
+    fullUrl: imageAt(media.media_url_https, "large"),
+    videoUrl,
+    width: media.original_info?.width || 1,
+    height: media.original_info?.height || 1,
+    // GIFs loop silently, so no duration badge.
+    durationSeconds: media.type === "video" && duration ? Math.round(duration / 1000) : undefined,
+  };
+}
+
+/** The next search cursor, or null on an empty page or a cursor that doesn't move. */
+function nextSearchCursor(raw: SocialDataSearchResponse, cursor: string | null): string | null {
+  return raw.next_cursor && raw.tweets.length > 0 && raw.next_cursor !== cursor ? raw.next_cursor : null;
+}
+
+export function toMediaPage(raw: SocialDataSearchResponse, cursor: string | null): MediaPage {
+  const items = raw.tweets.map(toMediaItem).filter((m): m is MediaItem => m !== null);
+  // Search gives no count of an account's media posts, so there's no total.
+  return { items, nextCursor: nextSearchCursor(raw, cursor) };
+}
+
+/**
+ * Where the app is in a list: a SocialData page (null for the first) and how
+ * many of its entries (retweeters, or media items) have been sent already.
  */
 export interface RetweetersCursor {
   upstream: string | null;
@@ -154,10 +301,66 @@ export function toRetweetersPage(
   return { profiles, nextCursor: next && encodeCursor(next) };
 }
 
-export function createSocialDataSource(
-  apiKey: string,
-  cache = new TtlCache<SocialDataRetweetersResponse>({ ttlMs: RETWEETERS_CACHE_TTL_MS, maxEntries: 1000 }),
-): RetweetersSource {
+export interface SocialDataCaches {
+  /** Raw retweeters pages, by post and SocialData cursor. */
+  retweeters?: TtlCache<SocialDataRetweetersResponse>;
+  /** Raw media search pages, by handle and SocialData cursor. */
+  media?: TtlCache<SocialDataSearchResponse>;
+}
+
+export function createSocialDataSource(apiKey: string, caches: SocialDataCaches = {}): RetweetersSource {
+  const retweetersCache =
+    caches.retweeters ?? new TtlCache<SocialDataRetweetersResponse>({ ttlMs: RETWEETERS_CACHE_TTL_MS, maxEntries: 1000 });
+  const mediaCache =
+    caches.media ?? new TtlCache<SocialDataSearchResponse>({ ttlMs: MEDIA_CACHE_TTL_MS, maxEntries: 2000 });
+
+  /**
+   * One SocialData media search page, cached by handle and cursor. Every card
+   * and dialog page is cut from these, so paging through a profile's media
+   * only calls SocialData when a cached page runs out.
+   */
+  async function searchPage(handle: string, cursor: string | null): Promise<MediaPage> {
+    // Handles are case-insensitive on X.
+    const key = `${handle.toLowerCase()}:${cursor ?? ""}`;
+    let missed = false;
+    const raw = await mediaCache.getOrLoad(key, () => {
+      missed = true;
+      return fetchMediaPosts(apiKey, handle, cursor);
+    });
+    log.debug({ key: short(key, 40), entries: mediaCache.size }, missed ? "media cache miss" : "media cache hit");
+    return toMediaPage(raw, cursor);
+  }
+
+  /**
+   * The next MEDIA_PAGE_SIZE media posts from `cursor`, taken from cached
+   * search pages: the rest of the current one, then the next ones. Reads at
+   * most MEDIA_MAX_SEARCH_PAGES search pages, so a page can come up short.
+   */
+  async function getProfileMedia(handle: string, cursor: string | null): Promise<MediaPage> {
+    let at = decodeCursor(cursor);
+    const items: MediaItem[] = [];
+    for (let read = 0; read < MEDIA_MAX_SEARCH_PAGES; read++) {
+      const page = await searchPage(handle, at.upstream);
+      const end = at.offset + (MEDIA_PAGE_SIZE - items.length);
+      items.push(...page.items.slice(at.offset, end));
+      if (end < page.items.length) return { items, nextCursor: encodeCursor({ upstream: at.upstream, offset: end }) };
+      if (page.nextCursor === null) return { items, nextCursor: null };
+      at = { upstream: page.nextCursor, offset: 0 };
+      if (items.length >= MEDIA_PAGE_SIZE) break;
+    }
+    return { items, nextCursor: encodeCursor(at) };
+  }
+
+  /** A card's media: the dialog's first page. A failure leaves the card without media. */
+  async function recentMedia(handle: string): Promise<MediaItem[]> {
+    try {
+      return (await getProfileMedia(handle, null)).items;
+    } catch (err) {
+      log.warn({ handle, err }, "media lookup failed");
+      return [];
+    }
+  }
+
   return {
     async getRetweeters(post, cursor) {
       const at = decodeCursor(cursor);
@@ -165,11 +368,11 @@ export function createSocialDataSource(
       // free, and a post with no retweets is cached too.
       const key = `${post.statusId}:${at.upstream ?? ""}`;
       let missed = false;
-      const raw = await cache.getOrLoad(key, () => {
+      const raw = await retweetersCache.getOrLoad(key, () => {
         missed = true;
         return fetchRetweetedBy(apiKey, post.statusId, at.upstream);
       });
-      log.debug({ key: short(key, 40), entries: cache.size }, missed ? "cache miss" : "cache hit");
+      log.debug({ key: short(key, 40), entries: retweetersCache.size }, missed ? "cache miss" : "cache hit");
 
       const page = toRetweetersPage(raw, at);
       log.debug(
@@ -181,12 +384,15 @@ export function createSocialDataSource(
         },
         "slice",
       );
-      return page;
+
+      // The retweeters endpoint has no media: look it up for this page's
+      // profiles only, all at once.
+      const start = performance.now();
+      const media = await Promise.all(page.profiles.map((p) => recentMedia(p.handle)));
+      log.debug({ profiles: page.profiles.length, ms: since(start) }, "card media");
+      return { ...page, profiles: page.profiles.map((p, i) => ({ ...p, recentMedia: media[i] })) };
     },
 
-    async getProfileMedia() {
-      // Not wired to SocialData yet.
-      return { items: [], total: 0, nextCursor: null };
-    },
+    getProfileMedia,
   };
 }
