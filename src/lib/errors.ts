@@ -10,6 +10,10 @@ export const ERROR_COPY: Record<LookupErrorCode, ErrorCopy> = {
     title: "That isn\u2019t a post link",
     body: "Paste the full URL of a post, like x.com/username/status/1870000000000000000.",
   },
+  post_not_found: {
+    title: "Post not found",
+    body: "This post doesn\u2019t exist or isn\u2019t public. It may have been deleted, or the account may be protected.",
+  },
   no_retweets: {
     title: "No retweets yet",
     body: "Nobody has reposted this post so far. Check back later or try another post.",
@@ -30,6 +34,7 @@ export const ERROR_COPY: Record<LookupErrorCode, ErrorCopy> = {
 
 export const ERROR_STATUS: Record<LookupErrorCode, number> = {
   invalid_url: 400,
+  post_not_found: 404,
   no_retweets: 404,
   not_enough_retweets: 422,
   rate_limited: 429,

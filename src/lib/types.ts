@@ -50,6 +50,7 @@ export interface MediaPage {
 
 export type LookupErrorCode =
   | "invalid_url"
+  | "post_not_found"
   | "no_retweets"
   | "not_enough_retweets"
   | "rate_limited"
